@@ -1,8 +1,10 @@
 package com.duox.storagemanager.logic;
 
+import com.duox.storagemanager.utils.InventoryUtils;
 import com.duox.storagemanager.utils.ItemSerializer;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.BlockPos;
+import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.item.ItemStack;
 
 import java.util.ArrayList;
@@ -28,10 +30,10 @@ public class StashPlanner {
             return plan;
         }
 
-        int startInv = includeHotbar ? 0 : 9;
+        int startInv = includeHotbar ? 0 : Inventory.SELECTION_SIZE;
 
-        for (int i = startInv; i < 36; i++) {
-            if (FavouriteItems.contains(player.getInventory().getItem(i))) continue;
+        for (int i = startInv; i < Inventory.INVENTORY_SIZE; i++) {
+            if (!canBulkStash(player.getInventory().getItem(i))) continue;
             addInventorySlot(plan, player, i, range, cache, processedChests, forceDump);
         }
 
@@ -42,10 +44,14 @@ public class StashPlanner {
                                                                double range, Map<BlockPos, Map<String, Integer>> cache,
                                                                Set<BlockPos> processedChests, boolean forceDump) {
         Map<BlockPos, List<Integer>> plan = new LinkedHashMap<>();
-        if (player != null && inventorySlot >= 0 && inventorySlot < 36) {
+        if (player != null && InventoryUtils.isPlayerInventoryIndex(inventorySlot)) {
             addInventorySlot(plan, player, inventorySlot, range, cache, processedChests, forceDump);
         }
         return plan;
+    }
+
+    public static boolean canBulkStash(ItemStack stack) {
+        return !stack.isEmpty() && !FavouriteItems.contains(stack);
     }
 
     private void addInventorySlot(Map<BlockPos, List<Integer>> plan, LocalPlayer player,

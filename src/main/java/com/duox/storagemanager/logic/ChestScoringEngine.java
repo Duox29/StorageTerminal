@@ -8,10 +8,8 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.resources.Identifier;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.ChestBlock;
-import net.minecraft.world.level.block.entity.BarrelBlockEntity;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.entity.ChestBlockEntity;
-import net.minecraft.world.level.block.entity.ShulkerBoxBlockEntity;
 import net.minecraft.world.level.block.state.properties.ChestType;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.world.item.Item;
@@ -22,6 +20,7 @@ import java.util.Set;
 
 /* Scores candidate chests for stashing. */
 public class ChestScoringEngine {
+    private static final int UNKNOWN_SLOT_CAPACITY = -1;
     /* Stack sizes are registry constants; memoize the parsed id lookups. */
     private static final Map<String, Integer> MAX_STACK_SIZES = new HashMap<>();
 
@@ -29,12 +28,15 @@ public class ChestScoringEngine {
     private final double distanceWeight;
     private final double concentrationWeight;
     private final double spaceWeight;
+    private final double totalWeight;
 
     public ChestScoringEngine(Level level, double distWeight, double concWeight, double spaceWeight) {
         this.level = level;
         this.distanceWeight = distWeight;
         this.concentrationWeight = concWeight;
         this.spaceWeight = spaceWeight;
+        double sum = distWeight + concWeight + spaceWeight;
+        this.totalWeight = sum == 0 ? 1.0 : sum;
     }
 
     public BlockPos findBestChest(ItemStack stack, String itemId, BlockPos playerPos, double maxRange,
@@ -44,6 +46,7 @@ public class ChestScoringEngine {
         BlockPos bestPos = null;
         double maxScore = -1;
         double rangeSq = maxRange * maxRange;
+        String baseItemId = ItemSerializer.getBaseId(itemId);
 
         for (Map.Entry<BlockPos, Map<String, Integer>> entry : cache.entrySet()) {
             BlockPos pos = entry.getKey();
@@ -58,10 +61,12 @@ public class ChestScoringEngine {
                 continue;
             }
 
-            if (SophisticatedStorageCompat.isStorage(level.getBlockEntity(pos))
-                    && Boolean.FALSE.equals(ChestCache.hasSpaceFor(pos, stack))) continue;
+            BlockEntity container = level.getBlockEntity(pos);
+            boolean sophisticated = SophisticatedStorageCompat.isStorage(container);
+            if (sophisticated && Boolean.FALSE.equals(ChestCache.hasSpaceFor(pos, stack))) continue;
 
-            double score = scoreChest(pos, contents, itemId, playerPos, forceDump);
+            int slotCapacity = sophisticated ? UNKNOWN_SLOT_CAPACITY : getChestCapacity(container);
+            double score = scoreChest(contents, itemId, baseItemId, distSq, slotCapacity, forceDump);
 
             if (score > maxScore) {
                 maxScore = score;
@@ -73,26 +78,24 @@ public class ChestScoringEngine {
     }
 
     /* Scores one chest; matching, concentration, and space share a single pass. */
-    private double scoreChest(BlockPos pos, Map<String, Integer> contents, String itemId,
-                              BlockPos playerPos, boolean forceDump) {
-        double distScore = 1.0 / (1.0 + Math.sqrt(pos.distSqr(playerPos)) / 10.0);
-
+    private double scoreChest(Map<String, Integer> contents, String itemId, String baseItemId,
+                              double distanceSquared, int slotCapacity, boolean forceDump) {
         // Match containers by base id, ignoring item components.
-        String baseItemId = ItemSerializer.getBaseId(itemId);
-        boolean hasExactMatch = false;
         long baseItemCount = 0;
+        long usedCapacity = 0;
         long occupiedSlots = 0;
 
         for (Map.Entry<String, Integer> entry : contents.entrySet()) {
-            boolean exactMatch = entry.getKey().equals(itemId);
-            if (exactMatch) {
-                hasExactMatch = true;
-                baseItemCount += entry.getValue();
-            } else if (ItemSerializer.getBaseId(entry.getKey()).equals(baseItemId)) {
-                baseItemCount += entry.getValue();
+            String storedBaseId = ItemSerializer.getBaseId(entry.getKey());
+            int count = entry.getValue();
+            if (storedBaseId.equals(baseItemId)) {
+                baseItemCount += count;
             }
-            int maxStack = getMaxStackSize(entry.getKey());
-            occupiedSlots += ((long) entry.getValue() + maxStack - 1) / maxStack;
+            if (slotCapacity != UNKNOWN_SLOT_CAPACITY) {
+                int maxStack = getMaxStackSize(storedBaseId);
+                occupiedSlots += ((long) count + maxStack - 1) / maxStack;
+                usedCapacity += count;
+            }
         }
 
         // Normal stashing only uses chests that already hold this item type.
@@ -100,74 +103,46 @@ public class ChestScoringEngine {
             return -1.0;
         }
 
-        // Aggregated item counts cannot reveal upgraded slot limits or the
-        // actual slot count. Try the storage and let its menu validate space.
-        if (SophisticatedStorageCompat.isStorage(level.getBlockEntity(pos))) {
-            double totalWeight = distanceWeight + concentrationWeight + spaceWeight;
-            if (totalWeight == 0) totalWeight = 1.0;
-            return (distScore * distanceWeight + Math.min(1.0, baseItemCount / 64.0) * concentrationWeight
-                    + spaceWeight) / totalWeight;
-        }
-
-        int totalSlots = getChestCapacity(level.getBlockEntity(pos));
-        long availableSlots = Math.max(0, totalSlots - occupiedSlots);
-
+        double distScore = 1.0 / (1.0 + Math.sqrt(distanceSquared) / 10.0);
         double itemScore = Math.min(1.0, baseItemCount / 64.0);
 
         double spaceScore;
-        if (availableSlots == 0) {
+        if (slotCapacity == UNKNOWN_SLOT_CAPACITY) {
+            // Aggregate counts cannot reveal storage upgrades. Let the menu verify space.
+            spaceScore = 1.0;
+        } else if (occupiedSlots >= slotCapacity) {
             // A full chest can only accept a partially filled matching stack.
-            if (!hasExactMatch) {
-                return -1.0; // Different components cannot merge.
-            }
-            int lastStackCount = contents.get(itemId) % getMaxStackSize(itemId);
-            if (lastStackCount == 0) {
-                return -1.0; // All stacks are full.
-            }
+            int exactCount = contents.getOrDefault(itemId, 0);
+            if (exactCount == 0 || exactCount % getMaxStackSize(baseItemId) == 0) return -1.0;
             spaceScore = 0.3; // Room in the last stack.
         } else {
-            int totalCapacity = totalSlots * 64;
-            long usedCapacity = contents.values().stream().mapToLong(Integer::longValue).sum();
-            spaceScore = Math.max(0, 1.0 - (double) usedCapacity / totalCapacity);
+            spaceScore = Math.max(0, 1.0 - (double) usedCapacity / (slotCapacity * 64));
         }
-
-        double totalWeight = distanceWeight + concentrationWeight + spaceWeight;
-        if (totalWeight == 0) totalWeight = 1.0;
 
         return (distScore * distanceWeight + itemScore * concentrationWeight + spaceScore * spaceWeight) / totalWeight;
     }
 
-    private static int getMaxStackSize(String itemId) {
-        Integer cached = MAX_STACK_SIZES.get(itemId);
-        if (cached != null) return cached;
+    private static int getMaxStackSize(String baseItemId) {
+        return MAX_STACK_SIZES.computeIfAbsent(baseItemId, ChestScoringEngine::readDefaultStackSize);
+    }
 
-        int size = 64;
+    private static int readDefaultStackSize(String baseItemId) {
         try {
-            String baseId = ItemSerializer.getBaseId(itemId);
-            Identifier location = Identifier.parse(baseId);
+            Identifier location = Identifier.parse(baseItemId);
             Item item = BuiltInRegistries.ITEM.getOptional(location).orElse(null);
             if (item != null) {
-                size = item.getDefaultMaxStackSize();
+                return item.getDefaultMaxStackSize();
             }
         } catch (Exception e) {
             // Use the vanilla default on failure.
         }
-        MAX_STACK_SIZES.put(itemId, size);
-        return size;
+        return 64;
     }
 
     private static int getChestCapacity(BlockEntity be) {
         if (be instanceof ChestBlockEntity) {
             var state = be.getBlockState();
-            if (state.hasProperty(ChestBlock.TYPE)) {
-                ChestType type = state.getValue(ChestBlock.TYPE);
-                if (type != ChestType.SINGLE) {
-                    return 54; // Double chest.
-                }
-            }
-            return 27;
-        } else if (be instanceof BarrelBlockEntity || be instanceof ShulkerBoxBlockEntity) {
-            return 27;
+            if (state.hasProperty(ChestBlock.TYPE) && state.getValue(ChestBlock.TYPE) != ChestType.SINGLE) return 54;
         }
         return 27;
     }

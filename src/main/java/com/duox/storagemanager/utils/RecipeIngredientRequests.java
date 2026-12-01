@@ -64,7 +64,7 @@ public final class RecipeIngredientRequests {
         if (minecraft.player == null) return null;
         Map<String, Integer> playerInv = new HashMap<>();
         Inventory inventory = minecraft.player.getInventory();
-        for (int i = 0; i < InventoryUtils.PLAYER_INVENTORY_SIZE; i++) {
+        for (int i = 0; i < Inventory.INVENTORY_SIZE; i++) {
             ItemStack stack = inventory.getItem(i);
             if (stack.isEmpty()) continue;
 

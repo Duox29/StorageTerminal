@@ -81,12 +81,11 @@ public final class StorageTransferCoordinator {
 
     private static boolean stash(int inventorySlot, ItemStack expectedStack, boolean quick) {
         Minecraft mc = Minecraft.getInstance();
-        if (mc.player == null || inventorySlot < 0 || inventorySlot >= 36
+        if (mc.player == null || !InventoryUtils.isPlayerInventoryIndex(inventorySlot)
                 || expectedStack == null || expectedStack.isEmpty()) return false;
         if (quick && FavouriteItems.contains(expectedStack)) return false;
         ItemStack current = mc.player.getInventory().getItem(inventorySlot);
-        if (!ItemStack.isSameItemSameComponents(current, expectedStack)
-                || current.getCount() != expectedStack.getCount()) {
+        if (!ItemStack.matches(current, expectedStack)) {
             ToastUtils.sendToast("§6Storage Terminal", "Transfer cancelled: inventory slot changed.");
             return false;
         }
@@ -148,8 +147,7 @@ public final class StorageTransferCoordinator {
 
     private static boolean sameStash(Transfer transfer, int slot, ItemStack stack) {
         return transfer != null && transfer.stash() && transfer.inventorySlot() == slot
-                && transfer.expectedStack().getCount() == stack.getCount()
-                && ItemStack.isSameItemSameComponents(transfer.expectedStack(), stack);
+                && ItemStack.matches(transfer.expectedStack(), stack);
     }
 
     public static void setGestureHeld(boolean held) {

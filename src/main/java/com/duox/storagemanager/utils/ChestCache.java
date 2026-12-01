@@ -41,8 +41,8 @@ public class ChestCache {
     private static String currentLoadedServerId = "";
     private static String currentLoadedDimension = "";
 
-    public static Map<BlockPos, Map<String, Integer>> getGlobalBuffer() {
-        return GLOBAL_BUFFER;
+    public static int getCachedChestCount() {
+        return GLOBAL_BUFFER.size();
     }
 
     public static Map<BlockPos, Map<String, Integer>> getActiveCache() {
@@ -109,14 +109,20 @@ public class ChestCache {
         db.clearServer();
     }
 
-    public static void updateAndSync(BlockPos pos, Map<String, Integer> newData) {
-        Minecraft mc = Minecraft.getInstance();
-        // Snapshot so the caches never alias a map the caller still mutates.
-        Map<String, Integer> contents = new HashMap<>(newData);
+    public static void recordWithdrawal(BlockPos pos, String itemId, int amount) {
         BlockPos key = pos.immutable();
+        Map<String, Integer> cached = GLOBAL_BUFFER.get(key);
+        if (cached == null || !cached.containsKey(itemId)) return;
+
+        // Existing readers may still hold the previous snapshot.
+        Map<String, Integer> contents = new HashMap<>(cached);
+        int remaining = contents.get(itemId) - amount;
+        if (remaining > 0) contents.put(itemId, remaining);
+        else contents.remove(itemId);
         STORAGE_SLOTS.remove(key);
         GLOBAL_BUFFER.put(key, contents);
 
+        Minecraft mc = Minecraft.getInstance();
         BlockPos center = mc.player != null ? mc.player.blockPosition() : key;
         refreshActiveCache(center, scanRangeFromModule());
         persist(mc, key, contents);

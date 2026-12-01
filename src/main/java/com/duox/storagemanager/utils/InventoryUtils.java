@@ -25,9 +25,6 @@ import net.minecraft.world.phys.Vec3;
 
 /* Container and block interaction helpers. */
 public class InventoryUtils {
-    // The main inventory and hotbar contain 36 slots.
-    public static final int PLAYER_INVENTORY_SIZE = 36;
-
     private static final Minecraft mc = Minecraft.getInstance();
     private static boolean silentBlockInteraction;
 
@@ -94,7 +91,7 @@ public class InventoryUtils {
 
     /* --- container clicks --- */
 
-    public static void sendClickPacket(AbstractContainerMenu menu, int slotId, int button, ContainerInput clickType) {
+    private static void sendClickPacket(AbstractContainerMenu menu, int slotId, int button, ContainerInput clickType) {
         if (mc.player == null || mc.gameMode == null)
             return;
 
@@ -112,8 +109,7 @@ public class InventoryUtils {
         if (mc.player == null) return -1;
         for (Slot slot : menu.slots) {
             int inventorySlot = slot.getContainerSlot();
-            if (slot.container == mc.player.getInventory() && slot.isActive()
-                    && inventorySlot >= 0 && inventorySlot < PLAYER_INVENTORY_SIZE
+            if (isPlayerInventorySlot(slot) && slot.isActive()
                     && !slot.hasItem() && mc.player.getInventory().getItem(inventorySlot).isEmpty()
                     && slot.mayPlace(stack)) return slot.index;
         }
@@ -124,8 +120,8 @@ public class InventoryUtils {
     public static int findEmptyInventorySlot() {
         if (mc.player == null) return -1;
         Inventory inventory = mc.player.getInventory();
-        for (int offset = 0; offset < PLAYER_INVENTORY_SIZE; offset++) {
-            int i = (offset + 9) % PLAYER_INVENTORY_SIZE;
+        for (int offset = 0; offset < Inventory.INVENTORY_SIZE; offset++) {
+            int i = mainInventoryFirst(offset);
             if (inventory.getItem(i).isEmpty()) return i;
         }
         return -1;
@@ -141,11 +137,24 @@ public class InventoryUtils {
     }
 
     public static int findPlayerMenuSlot(AbstractContainerMenu menu, int inventorySlot) {
-        if (mc.player == null || inventorySlot < 0 || inventorySlot >= PLAYER_INVENTORY_SIZE) return -1;
+        if (mc.player == null || !isPlayerInventoryIndex(inventorySlot)) return -1;
         for (Slot slot : menu.slots) {
             if (slot.container == mc.player.getInventory() && slot.getContainerSlot() == inventorySlot) return slot.index;
         }
         return -1;
+    }
+
+    public static boolean isPlayerInventoryIndex(int index) {
+        return index >= 0 && index < Inventory.INVENTORY_SIZE;
+    }
+
+    public static boolean isPlayerInventorySlot(Slot slot) {
+        return mc.player != null && slot.container == mc.player.getInventory()
+                && isPlayerInventoryIndex(slot.getContainerSlot());
+    }
+
+    public static int mainInventoryFirst(int offset) {
+        return (offset + Inventory.SELECTION_SIZE) % Inventory.INVENTORY_SIZE;
     }
 
     /** How many items of the given stack a slot can still accept. */
@@ -157,7 +166,7 @@ public class InventoryUtils {
         return Math.max(0, slot.getMaxStackSize(current) - current.getCount());
     }
 
-    public static void closeContainerSilent() {
+    private static void closeContainerSilent() {
         if (mc.player != null && mc.player.containerMenu != mc.player.inventoryMenu) {
             mc.player.connection.send(new ServerboundContainerClosePacket(mc.player.containerMenu.containerId));
             mc.player.containerMenu = mc.player.inventoryMenu;
@@ -194,8 +203,7 @@ public class InventoryUtils {
 
         if (mc.player == null) return 0;
         for (Slot slot : menu.slots) {
-            if (slot.container != mc.player.getInventory() || slot.getContainerSlot() >= PLAYER_INVENTORY_SIZE
-                    || slot.getContainerSlot() < 0 || !slot.isActive() || !slot.mayPlace(stackToFit)) continue;
+            if (!isPlayerInventorySlot(slot) || !slot.isActive() || !slot.mayPlace(stackToFit)) continue;
             ItemStack slotStack = slot.getItem();
             if (slotStack.isEmpty()) {
                 freeSpace += Math.min(maxStack, slot.getMaxStackSize(stackToFit));

@@ -2,6 +2,7 @@ package com.duox.storagemanager.modules;
 
 import com.duox.storagemanager.compat.SophisticatedStorageCompat;
 import com.duox.storagemanager.gui.StorageScreen;
+import com.duox.storagemanager.logic.RetrievalPlanner;
 import com.duox.storagemanager.logic.StorageTransferCoordinator;
 import com.duox.storagemanager.system.ModuleManager;
 import com.duox.storagemanager.system.Module;
@@ -13,6 +14,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.world.inventory.AbstractContainerMenu;
 import net.minecraft.world.inventory.MenuType;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.client.gui.screens.inventory.CraftingScreen;
 import net.minecraft.world.level.block.CraftingTableBlock;
 
@@ -20,12 +22,12 @@ import java.util.*;
 
 /* Plans and executes item retrieval from cached chests. */
 public class StorageManager extends Module {
-    // Item id -> requested quantity.
+    // Editable requests and the submitted snapshot are separate.
     private final Map<String, Integer> requestQueue = new HashMap<>();
-    private final Map<String, Integer> activeRequests = new HashMap<>();
+    private Map<String, Integer> requestsToPlan = Map.of();
 
-    // Chest position -> items to withdraw.
-    private final Map<BlockPos, Map<String, Integer>> retrievalPlan = new HashMap<>();
+    // Chest position -> remaining items to withdraw, in planner order.
+    private Map<BlockPos, Map<String, Integer>> retrievalPlan = Map.of();
     private Iterator<Map.Entry<BlockPos, Map<String, Integer>>> retrievalIterator;
     private Map.Entry<BlockPos, Map<String, Integer>> currentTargetEntry;
 
@@ -106,28 +108,21 @@ public class StorageManager extends Module {
     @Override
     public void onDisable() {
         StorageTransferCoordinator.cancelForDisable();
-        if (mc.player != null && mc.level != null && currentState == State.WAITING_FOR_OPEN
-                && silentContainerId == -1 && waitTimer > 0) {
+        if (mc.player != null && mc.level != null && awaitingSilentContainer()) {
             cancelTargeted = true;
-            clearRequestQueue();
+            clearPendingRequests();
             return;
         }
-        if (mc.player != null && silentContainerId != -1
-                && mc.player.containerMenu.containerId == silentContainerId) {
-            InventoryUtils.closeContainerSilent();
-        }
+        InventoryUtils.closeSilentIfOpen(silentContainerId);
         resetState();
-        clearRequestQueue();
+        clearPendingRequests();
     }
 
     @Override
     public void onWorldChanged() {
-        if (mc.player != null && silentContainerId != -1
-                && mc.player.containerMenu.containerId == silentContainerId) {
-            InventoryUtils.closeContainerSilent();
-        }
+        InventoryUtils.closeSilentIfOpen(silentContainerId);
         resetState();
-        clearRequestQueue();
+        clearPendingRequests();
     }
 
     @Override
@@ -138,11 +133,10 @@ public class StorageManager extends Module {
         }
 
         if (cancelTargeted) {
-            if (currentState == State.WAITING_FOR_OPEN && silentContainerId == -1 && waitTimer > 0) {
+            if (awaitingSilentContainer()) {
                 waitForContainer();
             } else {
-                if (silentContainerId != -1 && mc.player.containerMenu.containerId == silentContainerId)
-                    InventoryUtils.closeContainerSilent();
+                InventoryUtils.closeSilentIfOpen(silentContainerId);
                 resetState();
             }
             return;
@@ -177,17 +171,12 @@ public class StorageManager extends Module {
         requestQueue.put(itemId, (int) Math.max(0, Math.min(Integer.MAX_VALUE, total)));
     }
 
-    public void clearRequestQueue() {
-        requestQueue.clear();
-        activeRequests.clear();
-    }
-
     public void clearPendingRequests() {
         requestQueue.clear();
     }
 
     public boolean isRetrieving() {
-        return currentState != State.IDLE || !activeRequests.isEmpty();
+        return currentState != State.IDLE;
     }
 
     public void cancelTargetedRetrieval() {
@@ -221,11 +210,8 @@ public class StorageManager extends Module {
     }
 
     public boolean startQueuedRetrieval(Map<String, Integer> requests) {
-        if (!isEnabled() || mc.player == null || currentState != State.IDLE || !activeRequests.isEmpty()
-                || isStashActive() || !mc.player.containerMenu.getCarried().isEmpty()) return false;
-        activeRequests.putAll(requests);
-        returnToContainerPos = null;
-        currentState = State.PLANNING;
+        if (!canStartRetrieval() || requests.isEmpty()) return false;
+        beginPlanning(Map.copyOf(requests));
         return true;
     }
 
@@ -255,9 +241,7 @@ public class StorageManager extends Module {
     /** Starts a direct drag transfer into one player inventory slot. */
     public boolean startTargetedRetrieval(String itemId, int quantity, int inventorySlot,
                                            ItemStack expectedStack) {
-        if (!isEnabled() || mc.player == null || !mc.player.containerMenu.getCarried().isEmpty()
-                || currentState != State.IDLE || !activeRequests.isEmpty() || isStashActive()
-                || inventorySlot < 0 || inventorySlot >= InventoryUtils.PLAYER_INVENTORY_SIZE
+        if (!canStartRetrieval() || !InventoryUtils.isPlayerInventoryIndex(inventorySlot)
                 || quantity <= 0 || itemId == null || expectedStack == null || expectedStack.isEmpty()
                 || !itemId.equals(ItemSerializer.serialize(expectedStack))) {
             return false;
@@ -274,86 +258,58 @@ public class StorageManager extends Module {
         targetedRequestedCount = quantity;
         targetedTransferredCount = 0;
         targetedExpectedStack = expectedStack.copy();
-        activeRequests.put(itemId, quantity);
-        returnToContainerPos = null;
-        currentState = State.PLANNING;
+        beginPlanning(Map.of(itemId, quantity));
         return true;
     }
 
-    private boolean isStashActive() {
+    private boolean canStartRetrieval() {
+        if (!isEnabled() || mc.player == null || currentState != State.IDLE
+                || !mc.player.containerMenu.getCarried().isEmpty()) return false;
         AutoStash stash = ModuleManager.INSTANCE.getModule(AutoStash.class);
-        return stash != null && stash.isSilentMode();
+        return stash == null || !stash.isSilentMode();
+    }
+
+    private void beginPlanning(Map<String, Integer> requests) {
+        requestsToPlan = requests;
+        returnToContainerPos = null;
+        currentState = State.PLANNING;
+    }
+
+    private boolean awaitingSilentContainer() {
+        return currentState == State.WAITING_FOR_OPEN && silentContainerId == -1 && waitTimer > 0;
     }
 
     public void ensureCacheLoaded() {
         if (ChestCache.ensureLoaded(mc)) {
-            int size = ChestCache.getGlobalBuffer().size();
+            int size = ChestCache.getCachedChestCount();
             sendMessage("§aLoaded cache for " + CacheUtils.getDimensionId(mc) + " (" + size + " chests).");
         }
     }
 
     private void resetState() {
-        finishRecipeTransfer(null);
-        pendingRecipeScreen = null;
-        currentState = State.IDLE;
+        cancelRecipeTransfer();
+        finishRetrieval();
         returnToContainerPos = null;
         silentContainerId = -1;
-        activeRequests.clear();
-        retrievalPlan.clear();
-        retrievalIterator = null;
-        currentTargetEntry = null;
-        targetedInventorySlot = -1;
-        targetedRequestedCount = 0;
-        targetedTransferredCount = 0;
-        targetedExpectedStack = ItemStack.EMPTY;
+        requestsToPlan = Map.of();
         cancelTargeted = false;
     }
 
     private void calculateRetrievalPlan() {
-        retrievalPlan.clear();
-        Map<BlockPos, Map<String, Integer>> cache = ChestCache.getActiveCache();
+        RetrievalPlanner.Plan plan = RetrievalPlanner.calculate(requestsToPlan, ChestCache.getActiveCache(),
+                mc.player.blockPosition(), targetedInventorySlot < 0);
+        requestsToPlan = Map.of();
+        retrievalPlan = plan.withdrawals();
 
-        if (activeRequests.isEmpty()) {
-            currentState = State.IDLE;
-            return;
-        }
-
-        Map<String, Integer> remainingNeeds = drainActiveRequests();
-        BlockPos playerPos = mc.player.blockPosition();
-        List<BlockPos> sortedChests = new ArrayList<>(cache.keySet());
-        sortedChests.sort((p1, p2) -> {
-            int score1 = getMinRelevantQuantity(cache.get(p1), remainingNeeds);
-            int score2 = getMinRelevantQuantity(cache.get(p2), remainingNeeds);
-            if (score1 != score2) {
-                return Integer.compare(score1, score2);
-            }
-            return Double.compare(p1.distSqr(playerPos), p2.distSqr(playerPos));
-        });
-
-        for (BlockPos chestPos : sortedChests) {
-            Map<String, Integer> contents = cache.get(chestPos);
-            if (contents == null || contents.isEmpty()) continue;
-
-            processChestContents(contents, chestPos, remainingNeeds);
-        }
-
-        finalizePlanning(remainingNeeds);
-    }
-
-    private Map<String, Integer> drainActiveRequests() {
-        Map<String, Integer> remainingNeeds = new HashMap<>(activeRequests);
-        activeRequests.clear();
-        return remainingNeeds;
-    }
-
-    private void finalizePlanning(Map<String, Integer> remainingNeeds) {
-        if (!remainingNeeds.isEmpty()) {
-            sendMessage("Warning: Cannot find all items. Missing: " + remainingNeeds);
+        if (!plan.missing().isEmpty()) {
+            sendMessage("Warning: Cannot find all items. Missing: " + plan.missing());
             finishRecipeTransfer(null);
         }
-
         if (retrievalPlan.isEmpty()) {
-            handleEmptyPlan();
+            cancelRecipeTransfer();
+            returnToContainerPos = null;
+            sendMessage("Could not find any items to retrieve.");
+            finishRetrieval();
             return;
         }
 
@@ -361,121 +317,47 @@ public class StorageManager extends Module {
         moveToNextTarget();
     }
 
-    private void processChestContents(Map<String, Integer> contents, BlockPos chestPos, Map<String, Integer> remainingNeeds) {
-        List<String> fulfilledNeeds = new ArrayList<>();
-
-        for (Map.Entry<String, Integer> req : remainingNeeds.entrySet()) {
-            String reqId = req.getKey();
-            int needed = req.getValue();
-
-            // Prefer an exact item key match.
-            if (contents.containsKey(reqId)) {
-                int available = contents.get(reqId);
-                int toTake = Math.min(needed, available);
-                if (toTake > 0) {
-                    retrievalPlan.computeIfAbsent(chestPos, k -> new HashMap<>()).put(reqId, toTake);
-                    needed -= toTake;
-                }
-            }
-
-            // Otherwise match by base id for auto-crafting requests.
-            if (targetedInventorySlot < 0 && needed > 0 && !reqId.startsWith("{")) {
-                for (Map.Entry<String, Integer> chestItem : contents.entrySet()) {
-                    String cacheKey = chestItem.getKey();
-
-                    if (ItemSerializer.getBaseId(cacheKey).equals(reqId)) {
-                        int available = chestItem.getValue();
-                        // Avoid planning more than the chest contains.
-                        int planned = retrievalPlan.getOrDefault(chestPos, new HashMap<>()).getOrDefault(cacheKey, 0);
-                        int actualAvailable = available - planned;
-
-                        if (actualAvailable > 0) {
-                            int toTake = Math.min(needed, actualAvailable);
-                            retrievalPlan.computeIfAbsent(chestPos, k -> new HashMap<>()).put(cacheKey, toTake);
-                            needed -= toTake;
-                            if (needed <= 0) break;
-                        }
-                    }
-                }
-            }
-
-            // Update the remaining need.
-            if (needed <= 0) {
-                fulfilledNeeds.add(reqId);
-            } else if (needed != req.getValue()) {
-                req.setValue(needed);
-            }
-        }
-
-        // Remove fully fulfilled requests.
-        for (String f : fulfilledNeeds) {
-            remainingNeeds.remove(f);
-        }
-    }
-
-    private void handleEmptyPlan() {
-        finishRecipeTransfer(null);
-        pendingRecipeScreen = null;
-        returnToContainerPos = null;
-        sendMessage("Could not find any items to retrieve.");
-        finishOrPlanNext();
-    }
-
-    private void finishOrPlanNext() {
-        currentState = activeRequests.isEmpty() ? State.IDLE : State.PLANNING;
-        if (currentState == State.IDLE) {
-            targetedInventorySlot = -1;
-            targetedExpectedStack = ItemStack.EMPTY;
-        }
-    }
-
-    private int getMinRelevantQuantity(Map<String, Integer> chestContents, Map<String, Integer> needs) {
-        int minQty = Integer.MAX_VALUE;
-        boolean foundAny = false;
-
-        for (String neededItem : needs.keySet()) {
-            if (chestContents.containsKey(neededItem)) {
-                int qty = chestContents.get(neededItem);
-                if (qty < minQty) {
-                    minQty = qty;
-                }
-                foundAny = true;
-            }
-        }
-        return foundAny ? minQty : Integer.MAX_VALUE;
+    private void finishRetrieval() {
+        currentState = State.IDLE;
+        retrievalPlan = Map.of();
+        retrievalIterator = null;
+        currentTargetEntry = null;
+        targetedInventorySlot = -1;
+        targetedRequestedCount = 0;
+        targetedTransferredCount = 0;
+        targetedExpectedStack = ItemStack.EMPTY;
     }
 
     private void moveToNextTarget() {
-        if (retrievalIterator != null && retrievalIterator.hasNext()) {
+        if (retrievalIterator.hasNext()) {
             currentTargetEntry = retrievalIterator.next();
             currentState = State.OPENING_CHEST;
+            return;
+        }
+
+        if (targetedInventorySlot >= 0) {
+            sendMessage(targetedTransferredCount == 0
+                    ? "No dragged items could be placed in the target slot."
+                    : "Drag retrieved " + targetedTransferredCount + "/" + targetedRequestedCount + " items.");
         } else {
-            if (targetedInventorySlot >= 0) {
-                sendMessage(targetedTransferredCount == 0
-                        ? "No dragged items could be placed in the target slot."
-                        : "Drag retrieved " + targetedTransferredCount + "/" + targetedRequestedCount + " items.");
-            } else {
-                sendMessage("Retrieval complete.");
-            }
-            if (!activeRequests.isEmpty()) {
-                currentState = State.PLANNING;
-            } else {
-                if (retrievalPlan.values().stream().flatMap(items -> items.values().stream()).anyMatch(count -> count > 0)) {
-                    finishRecipeTransfer(null);
-                }
-                if (pendingRecipeScreen != null && mc.gui.screen() != pendingRecipeScreen) {
-                    finishRecipeTransfer(null);
-                    returnToContainerPos = null;
-                }
-                pendingRecipeScreen = null;
-                if (returnToContainerPos != null) {
-                    openReturnContainer();
-                    waitTimer = 20;
-                    currentState = State.WAITING_FOR_RETURN_OPEN;
-                } else {
-                    finishOrPlanNext();
-                }
-            }
+            sendMessage("Retrieval complete.");
+        }
+
+        if (pendingRecipeTransfer != null && retrievalPlan.values().stream()
+                .flatMap(items -> items.values().stream()).anyMatch(count -> count > 0)) {
+            finishRecipeTransfer(null);
+        }
+        if (pendingRecipeScreen != null && mc.gui.screen() != pendingRecipeScreen) {
+            finishRecipeTransfer(null);
+            returnToContainerPos = null;
+        }
+        pendingRecipeScreen = null;
+        if (returnToContainerPos != null) {
+            openReturnContainer();
+            waitTimer = 20;
+            currentState = State.WAITING_FOR_RETURN_OPEN;
+        } else {
+            finishRetrieval();
         }
     }
 
@@ -485,12 +367,12 @@ public class StorageManager extends Module {
                 && Objects.equals(returnToContainerPos,
                         ManualContainerTracker.getConfirmedManualContainer(screen.getMenu().containerId))) {
             returnToContainerPos = null;
-            finishOrPlanNext();
+            finishRetrieval();
             finishRecipeTransfer(screen);
         } else if (--waitTimer <= 0) {
             returnToContainerPos = null;
             finishRecipeTransfer(null);
-            finishOrPlanNext();
+            finishRetrieval();
         }
     }
 
@@ -552,15 +434,7 @@ public class StorageManager extends Module {
             return;
         }
         int containerSlots = InventoryUtils.storageSlotCount(menu);
-
-        if (containerSlots <= 0) {
-            currentState = State.CLOSING_CHEST;
-            return;
-        }
-
-        Map<String, Integer> itemsToTake = currentTargetEntry.getValue();
-
-        if (!processContainerSlots(menu, itemsToTake, containerSlots)) {
+        if (containerSlots <= 0 || !processContainerSlots(menu, currentTargetEntry.getValue(), containerSlots)) {
             currentState = State.CLOSING_CHEST;
         }
     }
@@ -574,11 +448,7 @@ public class StorageManager extends Module {
             if (stack.isEmpty()) continue;
 
             String itemId = ItemSerializer.serialize(stack);
-            if (!itemsToTake.containsKey(itemId)) continue;
-            if (targetedInventorySlot >= 0
-                    && !ItemStack.isSameItemSameComponents(stack, targetedExpectedStack)) continue;
-
-            int needed = itemsToTake.get(itemId);
+            int needed = itemsToTake.getOrDefault(itemId, 0);
             if (needed <= 0) continue;
 
             if (tryWithdrawItem(menu, i, stack, itemId, needed, containerSlots)) {
@@ -605,7 +475,7 @@ public class StorageManager extends Module {
 
         if (actualTaken > 0) {
             if (targetedInventorySlot >= 0) targetedTransferredCount += actualTaken;
-            updateCache(itemId, actualTaken);
+            ChestCache.recordWithdrawal(currentTargetEntry.getKey(), itemId, actualTaken);
             currentTargetEntry.getValue().put(itemId, needed - actualTaken);
             return true;
         }
@@ -656,8 +526,8 @@ public class StorageManager extends Module {
 
     private int transferPartialStack(AbstractContainerMenu menu, int slotIndex, int needed) {
         ItemStack stack = menu.getSlot(slotIndex).getItem();
-        for (int i = 0; i < InventoryUtils.PLAYER_INVENTORY_SIZE; i++) {
-            int targetSlot = InventoryUtils.findPlayerMenuSlot(menu, (i + 9) % InventoryUtils.PLAYER_INVENTORY_SIZE);
+        for (int i = 0; i < Inventory.INVENTORY_SIZE; i++) {
+            int targetSlot = InventoryUtils.findPlayerMenuSlot(menu, InventoryUtils.mainInventoryFirst(i));
             if (targetSlot < 0) continue;
             var slot = menu.getSlot(targetSlot);
             int space = InventoryUtils.getSlotSpace(slot, stack);
@@ -667,26 +537,6 @@ public class StorageManager extends Module {
             }
         }
         return 0;
-    }
-
-    private void updateCache(String itemId, int amountTaken) {
-        if (currentTargetEntry == null) return;
-
-        BlockPos chestPos = currentTargetEntry.getKey();
-        Map<String, Integer> cached = ChestCache.getGlobalBuffer().get(chestPos);
-        if (cached == null || !cached.containsKey(itemId)) return;
-
-        // Copy before mutating: the cached map is still shared with ACTIVE_CACHE
-        // and must not change under an in-flight iteration.
-        Map<String, Integer> chestContents = new HashMap<>(cached);
-        int remaining = chestContents.get(itemId) - amountTaken;
-        if (remaining > 0) {
-            chestContents.put(itemId, remaining);
-        } else {
-            chestContents.remove(itemId);
-        }
-
-        ChestCache.updateAndSync(chestPos, chestContents);
     }
 
     private void closeSilent() {

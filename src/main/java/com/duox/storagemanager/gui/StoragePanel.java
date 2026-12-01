@@ -6,12 +6,11 @@ import com.duox.storagemanager.gui.widgets.StorageGridMetrics;
 import com.duox.storagemanager.gui.widgets.StorageTheme;
 import com.duox.storagemanager.gui.widgets.StorageUi;
 import com.duox.storagemanager.gui.widgets.VanillaStorageGui;
-import com.duox.storagemanager.modules.AutoStash;
 import com.duox.storagemanager.logic.StorageTransferCoordinator;
 import com.duox.storagemanager.modules.StorageManager;
 import com.duox.storagemanager.system.ConfigManager;
 import com.duox.storagemanager.system.ItemFilterCategory;
-import com.duox.storagemanager.system.ModuleManager;
+import com.duox.storagemanager.utils.ChestCache;
 import com.mojang.blaze3d.platform.InputConstants;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
@@ -73,10 +72,7 @@ public class StoragePanel implements Renderable, GuiEventListener, NarratableEnt
         this.x = startX;
         this.y = startY;
 
-        AutoStash autoStash = ModuleManager.INSTANCE.getModule(AutoStash.class);
-        if (autoStash != null && Minecraft.getInstance().player != null) {
-            autoStash.forceRefreshActiveCache();
-        }
+        ChestCache.refreshActiveCache(mc);
         this.itemGrid = new ItemGridView(manager);
         applyScaleSettings();
         initComponents();

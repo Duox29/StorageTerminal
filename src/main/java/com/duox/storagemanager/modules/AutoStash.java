@@ -2,7 +2,6 @@ package com.duox.storagemanager.modules;
 
 import com.duox.storagemanager.compat.SophisticatedStorageCompat;
 import com.duox.storagemanager.logic.ChestScoringEngine;
-import com.duox.storagemanager.logic.FavouriteItems;
 import com.duox.storagemanager.logic.StashPlanner;
 import com.duox.storagemanager.system.Module;
 import com.duox.storagemanager.system.ModuleManager;
@@ -12,8 +11,8 @@ import com.duox.storagemanager.utils.ChestCache;
 import com.duox.storagemanager.utils.InventoryUtils;
 import com.mojang.blaze3d.platform.InputConstants;
 import net.minecraft.core.BlockPos;
+import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.inventory.AbstractContainerMenu;
-import net.minecraft.world.inventory.ContainerInput;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.block.entity.BlockEntity;
 
@@ -22,8 +21,6 @@ import java.util.*;
 /* Scans chests and stashes matching items. */
 public class AutoStash extends Module {
 
-    private static final int HOTBAR_SIZE = 9;
-    private static final int PLAYER_INVENTORY_SIZE = 36;
     private static final int DEFAULT_WAIT_TICKS = 20;
     private static final int SERVER_SYNC_WAIT_TICKS = 10;
 
@@ -39,7 +36,7 @@ public class AutoStash extends Module {
             1.0, 100.0, 1.0);
     private final NumberSetting syncWait = new NumberSetting("Sync Wait", SERVER_SYNC_WAIT_TICKS,
             1.0, 100.0, 1.0);
-    private final List<BlockPos> scanQueue = new ArrayList<>();
+    private final Deque<BlockPos> scanQueue = new ArrayDeque<>();
     private final Set<BlockPos> processedChests = new HashSet<>();
     private State currentState = State.IDLE;
     private BlockPos currentTarget = null;
@@ -87,10 +84,9 @@ public class AutoStash extends Module {
     public boolean startTargetedStash(int inventorySlot, ItemStack expectedStack) {
         if (isEnabled() || mc.player == null || mc.level == null
                 || !mc.player.containerMenu.getCarried().isEmpty()
-                || inventorySlot < 0 || inventorySlot >= PLAYER_INVENTORY_SIZE
+                || !InventoryUtils.isPlayerInventoryIndex(inventorySlot)
                 || expectedStack == null || expectedStack.isEmpty()
-                || !ItemStack.isSameItemSameComponents(mc.player.getInventory().getItem(inventorySlot), expectedStack)
-                || mc.player.getInventory().getItem(inventorySlot).getCount() != expectedStack.getCount()) {
+                || !ItemStack.matches(mc.player.getInventory().getItem(inventorySlot), expectedStack)) {
             return false;
         }
         targetedInventorySlot = inventorySlot;
@@ -152,19 +148,17 @@ public class AutoStash extends Module {
             cancelTargeted = true;
             return;
         }
-        if (silentContainerId != -1 && mc.player != null
-                && mc.player.containerMenu.containerId == silentContainerId) closeContainerSafe();
-        resetState();
-        this.isDumpMode = false;
-        targetedInventorySlot = null;
-        targetedExpectedRemainingCount = 0;
-        targetedExpectedStack = ItemStack.EMPTY;
-        cancelTargeted = false;
+        closeContainerSafe();
+        resetOperation();
     }
 
     @Override
     public void onWorldChanged() {
         if (targetedInventorySlot != null && isEnabled()) setEnabled(false);
+        resetOperation();
+    }
+
+    private void resetOperation() {
         resetState();
         this.isDumpMode = false;
         targetedInventorySlot = null;
@@ -216,7 +210,8 @@ public class AutoStash extends Module {
         if (targetedInventorySlot != null && !mc.player.containerMenu.getCarried().isEmpty()) return;
         // A targeted stash authorizes only the original stack. A player or another
         // mod may change that slot while we wait for a silent chest to open or sync.
-        if (targetedInventorySlot != null && !targetedStackMatchesExpected()) {
+        if (targetedInventorySlot != null
+                && !targetedStackMatchesExpected(mc.player.getInventory().getItem(targetedInventorySlot))) {
             sendMessage("Selected stack changed; stash cancelled to protect inventory.");
             setEnabled(false);
             return;
@@ -224,9 +219,7 @@ public class AutoStash extends Module {
         this.currentState = handleState(this.currentState);
     }
 
-    private boolean targetedStackMatchesExpected() {
-        if (targetedInventorySlot == null) return true;
-        var stack = mc.player.getInventory().getItem(targetedInventorySlot);
+    private boolean targetedStackMatchesExpected(ItemStack stack) {
         if (targetedExpectedRemainingCount == 0) return stack.isEmpty();
         return !stack.isEmpty() && ItemStack.isSameItemSameComponents(stack, targetedExpectedStack)
                 && stack.getCount() == targetedExpectedRemainingCount;
@@ -269,28 +262,26 @@ public class AutoStash extends Module {
         BlockPos playerPos = mc.player.blockPosition();
         int r = range.getInt();
 
-
         BlockPos.betweenClosedStream(playerPos.offset(-r, -r, -r), playerPos.offset(r, r, r))
                 .filter(pos -> {
                     BlockEntity be = mc.level.getBlockEntity(pos);
                     return InventoryUtils.isStorable(be) && !InventoryUtils.isDoubleChestLeftHalf(be.getBlockState());
                 })
                 .map(BlockPos::immutable)
-                .forEach(scanQueue::add);
-
-        scanQueue.sort(Comparator.comparingDouble(pos -> pos.distSqr(playerPos)));
+                .sorted(Comparator.comparingDouble(pos -> pos.distSqr(playerPos)))
+                .forEach(scanQueue::addLast);
         currentState = State.SCANNING_WORLD;
     }
 
     private State handleScanningWorld() {
         if (scanQueue.isEmpty()) {
             rebuildCacheNextRun = false;
-            forceRefreshActiveCache();
+            ChestCache.refreshActiveCache(mc);
             sendMessage("Cache rebuild complete. Saved to disk.");
             this.setEnabled(false);
             return State.IDLE;
         }
-        currentTarget = scanQueue.remove(0);
+        currentTarget = scanQueue.removeFirst();
         return State.OPENING_FOR_SCAN;
     }
 
@@ -304,7 +295,7 @@ public class AutoStash extends Module {
     private void startSmartStash() {
         ChestCache.ensureLoaded(mc);
 
-        forceRefreshActiveCache();
+        ChestCache.refreshActiveCache(mc);
 
         stashQueue = planStash(isDumpMode);
 
@@ -379,14 +370,12 @@ public class AutoStash extends Module {
 
             ItemStack stack = menu.getSlot(menuSlotId).getItem();
             if (!stack.isEmpty()) {
-                if (targetedInventorySlot == null && FavouriteItems.contains(stack)) {
+                if (targetedInventorySlot == null && !StashPlanner.canBulkStash(stack)) {
                     it.remove();
                     continue;
                 }
-                int before = stack.getCount();
                 if (targetedInventorySlot != null && (invSlotIndex != targetedInventorySlot
-                        || before != targetedExpectedRemainingCount
-                        || !ItemStack.isSameItemSameComponents(stack, targetedExpectedStack))) {
+                        || !targetedStackMatchesExpected(stack))) {
                     sendMessage("Selected stack changed; stash cancelled to protect inventory.");
                     setEnabled(false);
                     return State.IDLE;
@@ -394,7 +383,7 @@ public class AutoStash extends Module {
                 if (SophisticatedStorageCompat.isStorage(mc.level.getBlockEntity(currentTarget))) {
                     depositIntoStorage(menu, menuSlotId, containerSlots);
                 } else {
-                    InventoryUtils.sendClickPacket(menu, menuSlotId, 0, ContainerInput.QUICK_MOVE);
+                    InventoryUtils.quickMove(menu, menuSlotId);
                 }
                 if (targetedInventorySlot != null) {
                     targetedExpectedRemainingCount = menu.getSlot(menuSlotId).getItem().getCount();
@@ -449,7 +438,7 @@ public class AutoStash extends Module {
 
             // Re-plan if items remain.
             if (hasItemsToStash()) {
-                forceRefreshActiveCache();
+                ChestCache.refreshActiveCache(mc);
                 stashQueue = planStash(isDumpMode);
 
                 if (!stashQueue.isEmpty()) {
@@ -507,21 +496,14 @@ public class AutoStash extends Module {
         }
     }
 
-    public void forceRefreshActiveCache() {
-        ChestCache.refreshActiveCache(mc);
-    }
-
     private boolean hasItemsToStash() {
         if (targetedInventorySlot != null) {
             var stack = mc.player.getInventory().getItem(targetedInventorySlot);
-            return targetedExpectedRemainingCount > 0 && !stack.isEmpty()
-                    && ItemStack.isSameItemSameComponents(stack, targetedExpectedStack)
-                    && stack.getCount() == targetedExpectedRemainingCount;
+            return targetedExpectedRemainingCount > 0 && targetedStackMatchesExpected(stack);
         }
-        int start = includeHotbar.getValue() ? 0 : HOTBAR_SIZE;
-        for (int i = start; i < PLAYER_INVENTORY_SIZE; i++) {
-            ItemStack stack = mc.player.getInventory().getItem(i);
-            if (!stack.isEmpty() && !FavouriteItems.contains(stack)) {
+        int start = includeHotbar.getValue() ? 0 : Inventory.SELECTION_SIZE;
+        for (int i = start; i < Inventory.INVENTORY_SIZE; i++) {
+            if (StashPlanner.canBulkStash(mc.player.getInventory().getItem(i))) {
                 return true;
             }
         }

@@ -61,10 +61,9 @@ public class ModuleManager {
             ManualContainerTracker.tickManualCacheUpdate();
 
             // Refresh the active cache periodically instead of every tick.
-            AutoStash autoStash = getModule(AutoStash.class);
-            if (autoStash != null && ++activeCacheRefreshTimer >= ACTIVE_CACHE_REFRESH_TICKS) {
+            if (++activeCacheRefreshTimer >= ACTIVE_CACHE_REFRESH_TICKS) {
                 activeCacheRefreshTimer = 0;
-                autoStash.forceRefreshActiveCache();
+                ChestCache.refreshActiveCache(mc);
             }
 
             List<Module> toggledModules = new ArrayList<>();

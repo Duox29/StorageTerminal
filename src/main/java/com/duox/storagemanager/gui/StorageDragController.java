@@ -11,7 +11,6 @@ import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
 import net.minecraft.client.input.MouseButtonEvent;
 import net.minecraft.world.inventory.AbstractContainerMenu;
-import net.minecraft.world.inventory.ContainerInput;
 import net.minecraft.world.inventory.Slot;
 import net.minecraft.world.item.ItemStack;
 
@@ -99,7 +98,7 @@ public final class StorageDragController {
         Slot slot = playerSlotAt(screen, event.x(), event.y());
         if (slot == null || !slot.hasItem() || !slot.mayPickup(mc.player)) return null;
         ItemStack current = mc.player.getInventory().getItem(slot.getContainerSlot());
-        return sameStack(current, slot.getItem()) ? slot : null;
+        return ItemStack.matches(current, slot.getItem()) ? slot : null;
     }
 
     /** Vanilla or an overlay may consume the press; only track a real pickup. */
@@ -150,7 +149,7 @@ public final class StorageDragController {
             if (virtualInventoryDrag) {
                 if (dragging && panel.isStorageDropTarget(event.x(), event.y())
                         && mc.player != null
-                        && sameStack(mc.player.getInventory().getItem(inventorySlot), inventoryStack)) {
+                        && ItemStack.matches(mc.player.getInventory().getItem(inventorySlot), inventoryStack)) {
                     StorageTransferCoordinator.stash(inventorySlot, inventoryStack);
                 }
             } else if (!panel.isMouseOver(event.x(), event.y())) {
@@ -172,15 +171,15 @@ public final class StorageDragController {
         return mc.player != null && menu == sourceMenu && menu == mc.player.containerMenu
                 && menuSlot >= 0 && menuSlot < menu.slots.size()
                 && menu.getSlot(menuSlot).getItem().isEmpty()
-                && sameStack(menu.getCarried(), inventoryStack);
+                && ItemStack.matches(menu.getCarried(), inventoryStack);
     }
 
     private boolean restoreSourceStack(AbstractContainerScreen<?> screen) {
         if (!sourcePickupIntact(screen)) return false;
         AbstractContainerMenu menu = screen.getMenu();
-        InventoryUtils.sendClickPacket(menu, menuSlot, 0, ContainerInput.PICKUP);
+        InventoryUtils.pickup(menu, menuSlot);
         return menu.getCarried().isEmpty()
-                && sameStack(menu.getSlot(menuSlot).getItem(), inventoryStack);
+                && ItemStack.matches(menu.getSlot(menuSlot).getItem(), inventoryStack);
     }
 
     private Slot destinationSlot(AbstractContainerScreen<?> screen, double x, double y) {
@@ -218,9 +217,7 @@ public final class StorageDragController {
 
     private Slot playerSlotAt(AbstractContainerScreen<?> screen, double x, double y) {
         Slot slot = slotAt(screen, x, y);
-        return slot != null && mc.player != null && slot.container == mc.player.getInventory()
-                && slot.getContainerSlot() >= 0 && slot.getContainerSlot() < InventoryUtils.PLAYER_INVENTORY_SIZE
-                ? slot : null;
+        return slot != null && InventoryUtils.isPlayerInventorySlot(slot) ? slot : null;
     }
 
     private Slot slotAt(AbstractContainerScreen<?> screen, double x, double y) {
@@ -231,10 +228,6 @@ public final class StorageDragController {
                     && localY >= slot.y - 1 && localY < slot.y + 17) return slot;
         }
         return null;
-    }
-
-    private static boolean sameStack(ItemStack a, ItemStack b) {
-        return !a.isEmpty() && ItemStack.isSameItemSameComponents(a, b) && a.getCount() == b.getCount();
     }
 
     public void clear() {
