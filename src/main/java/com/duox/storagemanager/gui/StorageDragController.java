@@ -1,5 +1,6 @@
 package com.duox.storagemanager.gui;
 
+import com.duox.storagemanager.gui.widgets.FavouriteItemUi;
 import com.duox.storagemanager.gui.widgets.ItemGridView;
 import com.duox.storagemanager.logic.StorageTransferCoordinator;
 import com.duox.storagemanager.utils.InventoryUtils;
@@ -52,11 +53,11 @@ public final class StorageDragController {
      */
     public boolean beginStashClick(MouseButtonEvent event, AbstractContainerScreen<?> screen,
                                    StoragePanel panel, boolean virtual) {
-        if (!event.hasControlDown()) return false;
+        if (!FavouriteItemUi.isQuickClick(event)) return false;
         Slot slot = playerSlotPress(event, screen, panel, virtual, false);
         if (slot == null) return false;
         clear();
-        StorageTransferCoordinator.stash(slot.getContainerSlot(), slot.getItem().copy());
+        StorageTransferCoordinator.stashQuick(slot.getContainerSlot(), slot.getItem());
         return true;
     }
 

@@ -1,5 +1,7 @@
 package com.duox.storagemanager.gui.widgets;
 
+import com.duox.storagemanager.logic.FavouriteItems;
+import com.duox.storagemanager.logic.StorageTransferCoordinator;
 import com.duox.storagemanager.modules.StorageManager;
 import com.duox.storagemanager.system.ItemFilterCategory;
 import com.duox.storagemanager.utils.ChestCache;
@@ -7,6 +9,7 @@ import com.duox.storagemanager.utils.ItemSerializer;
 import com.mojang.blaze3d.platform.InputConstants;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.client.input.MouseButtonEvent;
 import net.minecraft.network.chat.Component;
 import net.minecraft.util.Mth;
 import net.minecraft.world.item.Item;
@@ -150,6 +153,8 @@ public class ItemGridView {
             graphics.pose().scale(layout.itemScale(), layout.itemScale());
             graphics.item(entry.stack, 0, 0);
             graphics.itemDecorations(mc.font, entry.stack, 0, 0, "");
+            boolean favourite = FavouriteItems.containsKey(entry.favouriteKey);
+            if (favourite) FavouriteItemUi.drawStar(graphics, 0, 0);
             String count = shortenedCount(entry.totalCount);
             graphics.pose().pushMatrix();
             graphics.pose().translate(16 - mc.font.width(count) * COUNT_SCALE,
@@ -173,7 +178,9 @@ public class ItemGridView {
                     tooltip.add(Component.literal("§eRequesting: " + queued));
                 }
                 tooltip.add(Component.literal("§8[L-Click: +64 | R-Click: +1 | Shift: Remove]"));
-                tooltip.add(Component.literal("§8[Ctrl-Click: request 1 stack]"));
+                tooltip.add(FavouriteItemUi.tooltip(favourite));
+                tooltip.add(Component.literal(favourite ? "§8[Ctrl-click protected]"
+                        : "§8[Ctrl-click: request 1 stack]"));
                 tooltip.add(Component.literal("§8[Drag to inventory: retrieve]"));
                 graphics.setTooltipForNextFrame(mc.font, tooltip, entry.stack.getTooltipImage(), mouseX, mouseY);
             }
@@ -241,6 +248,23 @@ public class ItemGridView {
         }
 
         applyClick(selectionOf(filteredItems.get(index)), button, mc.hasShiftDown());
+        return true;
+    }
+
+    public boolean handleShortcut(MouseButtonEvent event, Layout layout) {
+        boolean toggle = FavouriteItemUi.isToggleClick(event);
+        if (!toggle && !FavouriteItemUi.isQuickClick(event)) return false;
+        refreshIfDirty();
+        int index = indexAt(event.x(), event.y(), layout);
+        if (index < 0 || index >= filteredItems.size()) return false;
+
+        ItemEntry entry = filteredItems.get(index);
+        if (toggle) {
+            FavouriteItemUi.toggle(entry.favouriteKey);
+        } else if (!FavouriteItems.containsKey(entry.favouriteKey)) {
+            StorageTransferCoordinator.retrieveStack(entry.id, entry.stack, entry.totalCount);
+            StorageUi.playClick();
+        }
         return true;
     }
 
@@ -365,12 +389,14 @@ public class ItemGridView {
     private static final class ItemEntry {
         final ItemStack stack;
         final String id;
+        final String favouriteKey;
         final int totalCount;
 
         ItemEntry(String id, int count) {
             this.id = id;
             this.totalCount = count;
             this.stack = ItemSerializer.deserialize(id);
+            this.favouriteKey = FavouriteItems.key(stack);
         }
     }
 }

@@ -1,5 +1,6 @@
 package com.duox.storagemanager.system;
 
+import com.duox.storagemanager.logic.FavouriteItems;
 import com.duox.storagemanager.system.settings.Setting;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
@@ -25,6 +26,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public class ConfigManager {
     private static final Logger LOGGER = LogManager.getLogger();
     private static final ConfigManager INSTANCE = new ConfigManager();
+    private static final String FAVOURITE_ITEMS_KEY = "favouriteItems";
 
     private final Gson gson = new GsonBuilder().setPrettyPrinting().create();
     private final Path configPath = FMLPaths.CONFIGDIR.get().resolve("storagemanager.json");
@@ -62,6 +64,7 @@ public class ConfigManager {
                 return;
             }
 
+            FavouriteItems.load(json.get(FAVOURITE_ITEMS_KEY));
             int loadedModules = 0;
             for (Module module : ModuleManager.INSTANCE.getModules()) {
                 if (json.has(module.getName())) {
@@ -110,6 +113,7 @@ public class ConfigManager {
 
     private synchronized void performSave() {
         JsonObject json = new JsonObject();
+        json.add(FAVOURITE_ITEMS_KEY, FavouriteItems.save());
 
         for (Module module : ModuleManager.INSTANCE.getModules()) {
             JsonObject moduleJson = new JsonObject();

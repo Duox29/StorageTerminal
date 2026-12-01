@@ -2,6 +2,7 @@ package com.duox.storagemanager.modules;
 
 import com.duox.storagemanager.compat.SophisticatedStorageCompat;
 import com.duox.storagemanager.logic.ChestScoringEngine;
+import com.duox.storagemanager.logic.FavouriteItems;
 import com.duox.storagemanager.logic.StashPlanner;
 import com.duox.storagemanager.system.Module;
 import com.duox.storagemanager.system.ModuleManager;
@@ -376,11 +377,16 @@ public class AutoStash extends Module {
                 continue;
             }
 
-            if (menu.getSlot(menuSlotId).hasItem()) {
-                int before = menu.getSlot(menuSlotId).getItem().getCount();
+            ItemStack stack = menu.getSlot(menuSlotId).getItem();
+            if (!stack.isEmpty()) {
+                if (targetedInventorySlot == null && FavouriteItems.contains(stack)) {
+                    it.remove();
+                    continue;
+                }
+                int before = stack.getCount();
                 if (targetedInventorySlot != null && (invSlotIndex != targetedInventorySlot
                         || before != targetedExpectedRemainingCount
-                        || !ItemStack.isSameItemSameComponents(menu.getSlot(menuSlotId).getItem(), targetedExpectedStack))) {
+                        || !ItemStack.isSameItemSameComponents(stack, targetedExpectedStack))) {
                     sendMessage("Selected stack changed; stash cancelled to protect inventory.");
                     setEnabled(false);
                     return State.IDLE;
@@ -514,7 +520,8 @@ public class AutoStash extends Module {
         }
         int start = includeHotbar.getValue() ? 0 : HOTBAR_SIZE;
         for (int i = start; i < PLAYER_INVENTORY_SIZE; i++) {
-            if (!mc.player.getInventory().getItem(i).isEmpty()) {
+            ItemStack stack = mc.player.getInventory().getItem(i);
+            if (!stack.isEmpty() && !FavouriteItems.contains(stack)) {
                 return true;
             }
         }

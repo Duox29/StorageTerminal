@@ -170,7 +170,8 @@ public class StorageScreen extends Screen {
         if (super.mouseClicked(event, isFocused)) {
             return true;
         }
-        return itemGrid.mouseClicked(event.x(), event.y(), event.button(), layout());
+        return itemGrid.handleShortcut(event, layout())
+                || itemGrid.mouseClicked(event.x(), event.y(), event.button(), layout());
     }
 
     @Override

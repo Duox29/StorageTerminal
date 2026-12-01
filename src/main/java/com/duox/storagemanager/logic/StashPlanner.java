@@ -31,6 +31,7 @@ public class StashPlanner {
         int startInv = includeHotbar ? 0 : 9;
 
         for (int i = startInv; i < 36; i++) {
+            if (FavouriteItems.contains(player.getInventory().getItem(i))) continue;
             addInventorySlot(plan, player, i, range, cache, processedChests, forceDump);
         }
 

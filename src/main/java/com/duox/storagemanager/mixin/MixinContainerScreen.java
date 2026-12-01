@@ -2,6 +2,8 @@ package com.duox.storagemanager.mixin;
 
 import com.duox.storagemanager.gui.StorageDragController;
 import com.duox.storagemanager.gui.StoragePanel;
+import com.duox.storagemanager.gui.widgets.FavouriteItemUi;
+import com.duox.storagemanager.logic.FavouriteItems;
 import com.duox.storagemanager.logic.StorageTransferCoordinator;
 import com.duox.storagemanager.modules.StorageManager;
 import com.duox.storagemanager.system.ModuleManager;
@@ -14,6 +16,7 @@ import net.minecraft.client.input.KeyEvent;
 import net.minecraft.client.input.MouseButtonEvent;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.inventory.Slot;
+import net.minecraft.world.item.ItemStack;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.Unique;
@@ -22,7 +25,9 @@ import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
+import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
 
 @Mixin(AbstractContainerScreen.class)
@@ -36,6 +41,14 @@ public abstract class MixinContainerScreen extends Screen {
 
     @Shadow
     protected Set<Slot> quickCraftSlots;
+
+    @Shadow
+    protected Slot hoveredSlot;
+
+    @Shadow
+    private Slot getHoveredSlot(double x, double y) {
+        throw new AssertionError();
+    }
 
     @Unique
     private StoragePanel storagePanel;
@@ -105,18 +118,20 @@ public abstract class MixinContainerScreen extends Screen {
     @Inject(method = "mouseClicked", at = @At("HEAD"), cancellable = true)
     private void onMouseClicked(MouseButtonEvent event, boolean doubleClick,
             CallbackInfoReturnable<Boolean> cir) {
+        if (handleInventoryFavouriteClick(event)) {
+            storageOverlayPressButtons.add(event.button());
+            cir.setReturnValue(true);
+            return;
+        }
         if (hasStaleMenu()) {
             if (storagePanel.isMouseOver(event.x(), event.y())) {
                 storagePanel.mouseClicked(event, doubleClick);
                 this.setFocused(storagePanel);
-            } else if (!doubleClick && storageDragController != null) {
-                if (storageDragController.beginStashClick(event,
-                        (AbstractContainerScreen<?>) (Object) this, storagePanel, true)) {
-                    cir.setReturnValue(true);
-                    return;
+            } else if (storageDragController != null) {
+                AbstractContainerScreen<?> screen = (AbstractContainerScreen<?>) (Object) this;
+                if (!storageDragController.beginStashClick(event, screen, storagePanel, true) && !doubleClick) {
+                    storageDragController.beginInventory(event, screen, storagePanel, true);
                 }
-                storageDragController.beginInventory(event,
-                        (AbstractContainerScreen<?>) (Object) this, storagePanel, true);
             }
             cir.setReturnValue(true);
             return;
@@ -130,14 +145,66 @@ public abstract class MixinContainerScreen extends Screen {
             cir.setReturnValue(true);
             return;
         }
-        if (!doubleClick && storagePanel != null && storageDragController != null) {
+        if (storagePanel != null && storageDragController != null) {
             if (storageDragController.beginStashClick(event,
                     (AbstractContainerScreen<?>) (Object) this, storagePanel, false)) {
+                storageOverlayPressButtons.add(event.button());
                 cir.setReturnValue(true);
                 return;
             }
-            storageDragController.beginInventory(event,
-                    (AbstractContainerScreen<?>) (Object) this, storagePanel, false);
+            if (!doubleClick) {
+                storageDragController.beginInventory(event,
+                        (AbstractContainerScreen<?>) (Object) this, storagePanel, false);
+            }
+        }
+    }
+
+    @Unique
+    private boolean handleInventoryFavouriteClick(MouseButtonEvent event) {
+        boolean toggle = FavouriteItemUi.isToggleClick(event);
+        if (!toggle && !FavouriteItemUi.isQuickClick(event)) return false;
+        if (storagePanel != null && storagePanel.isMouseOver(event.x(), event.y())) return false;
+        if (this.getChildAt(event.x(), event.y()).isPresent()) return false;
+
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.player == null) return false;
+        AbstractContainerScreen<?> screen = (AbstractContainerScreen<?>) (Object) this;
+        if (screen.getMenu() == mc.player.containerMenu && !screen.getMenu().getCarried().isEmpty()) return false;
+
+        Slot slot = getHoveredSlot(event.x(), event.y());
+        if (!isFavouriteSlot(slot) || !slot.hasItem()) return false;
+        ItemStack stack = mc.player.getInventory().getItem(slot.getSlotIndex());
+        if (!ItemStack.matches(stack, slot.getItem())) return false;
+
+        if (toggle) {
+            FavouriteItemUi.toggle(FavouriteItems.key(stack));
+            return true;
+        }
+        return FavouriteItems.contains(stack);
+    }
+
+    @Unique
+    private boolean isFavouriteSlot(Slot slot) {
+        Minecraft mc = Minecraft.getInstance();
+        return slot != null && mc.player != null && slot.container == mc.player.getInventory()
+                && slot.getSlotIndex() >= 0 && slot.getSlotIndex() < mc.player.getInventory().getContainerSize()
+                && !slot.isFake();
+    }
+
+    @Inject(method = "renderSlotContents", at = @At("TAIL"))
+    private void renderFavouriteStar(GuiGraphicsExtractor graphics, ItemStack stack, Slot slot, String itemCount,
+                                     CallbackInfo ci) {
+        if (isFavouriteSlot(slot) && FavouriteItems.contains(stack)) {
+            FavouriteItemUi.drawStar(graphics, slot.x, slot.y);
+        }
+    }
+
+    @Inject(method = "getTooltipFromContainerItem", at = @At("RETURN"), cancellable = true)
+    private void addFavouriteTooltip(ItemStack stack, CallbackInfoReturnable<List<Component>> cir) {
+        if (isFavouriteSlot(hoveredSlot)) {
+            List<Component> lines = new ArrayList<>(cir.getReturnValue());
+            lines.add(FavouriteItemUi.tooltip(FavouriteItems.contains(stack)));
+            cir.setReturnValue(lines);
         }
     }
 
@@ -194,6 +261,7 @@ public abstract class MixinContainerScreen extends Screen {
     @Inject(method = "mouseReleased", at = @At("HEAD"), cancellable = true)
     private void onMouseReleased(MouseButtonEvent event, CallbackInfoReturnable<Boolean> cir) {
         if (hasStaleMenu()) {
+            storageOverlayPressButtons.remove(event.button());
             if (storagePanel != null && storageDragController != null) {
                 storageDragController.mouseReleased(event,
                         (AbstractContainerScreen<?>) (Object) this, storagePanel);
@@ -219,8 +287,8 @@ public abstract class MixinContainerScreen extends Screen {
             cir.setReturnValue(true);
             return;
         }
-        if (storagePanel != null && storageOverlayPressButtons.remove(event.button())) {
-            storagePanel.mouseReleased(event);
+        if (storageOverlayPressButtons.remove(event.button())) {
+            if (storagePanel != null) storagePanel.mouseReleased(event);
             resetVanillaDragState();
             cir.setReturnValue(true);
         }

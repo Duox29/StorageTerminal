@@ -23,7 +23,7 @@ import java.util.function.Consumer;
 
 /** Runs drag transfers one at a time; both modules share the silent container connection. */
 public final class StorageTransferCoordinator {
-    private record Transfer(String itemId, int quantity, int inventorySlot, boolean stash,
+    private record Transfer(String itemId, int quantity, int inventorySlot, boolean stash, boolean quick,
                             ItemStack expectedStack, Map<String, Integer> requests,
                             BlockPos recipePos, int originalMenuId,
                             Consumer<CraftingScreen> completion) {}
@@ -40,38 +40,50 @@ public final class StorageTransferCoordinator {
     private StorageTransferCoordinator() {}
 
     public static void retrieve(String itemId, int quantity, int inventorySlot, ItemStack expectedStack) {
-        pending.addLast(new Transfer(itemId, quantity, inventorySlot, false, expectedStack.copy(), null, null, -1, null));
+        pending.addLast(new Transfer(itemId, quantity, inventorySlot, false, false,
+                expectedStack.copy(), null, null, -1, null));
     }
 
     /** Requests up to one full stack into the first free inventory slot (Ctrl-click). */
     public static void retrieveStack(String itemId, ItemStack expectedStack, int available) {
         Minecraft mc = Minecraft.getInstance();
         if (mc.player == null || itemId == null || expectedStack == null || expectedStack.isEmpty()) return;
+        if (FavouriteItems.contains(expectedStack)) return;
         int slot = InventoryUtils.findEmptyInventorySlot();
         if (slot < 0) {
             MessageUtils.sendMessage("§6Storage Terminal: §cInventory is full.");
             return;
         }
-        retrieve(itemId, Math.min(expectedStack.getMaxStackSize(), available), slot, expectedStack);
+        pending.addLast(new Transfer(itemId, Math.min(expectedStack.getMaxStackSize(), available), slot,
+                false, true, expectedStack.copy(), null, null, -1, null));
     }
 
     public static void retrieveRequests(Map<String, Integer> requests) {
-        pending.addLast(new Transfer(null, 0, -1, false, ItemStack.EMPTY, Map.copyOf(requests), null, -1, null));
+        pending.addLast(new Transfer(null, 0, -1, false, false, ItemStack.EMPTY, Map.copyOf(requests), null, -1, null));
     }
 
     /** Queue a recipe while preserving the original crafting table and completion. */
     public static boolean retrieveRecipe(Map<String, Integer> requests, BlockPos pos, int menuId,
                                                 Consumer<CraftingScreen> completion) {
         if (requests.isEmpty() || pos == null || completion == null || active != null || !pending.isEmpty()) return false;
-        pending.addLast(new Transfer(null, 0, -1, false, ItemStack.EMPTY, Map.copyOf(requests),
+        pending.addLast(new Transfer(null, 0, -1, false, false, ItemStack.EMPTY, Map.copyOf(requests),
                 pos.immutable(), menuId, completion));
         return true;
     }
 
     public static boolean stash(int inventorySlot, ItemStack expectedStack) {
+        return stash(inventorySlot, expectedStack, false);
+    }
+
+    public static void stashQuick(int inventorySlot, ItemStack expectedStack) {
+        stash(inventorySlot, expectedStack, true);
+    }
+
+    private static boolean stash(int inventorySlot, ItemStack expectedStack, boolean quick) {
         Minecraft mc = Minecraft.getInstance();
         if (mc.player == null || inventorySlot < 0 || inventorySlot >= 36
                 || expectedStack == null || expectedStack.isEmpty()) return false;
+        if (quick && FavouriteItems.contains(expectedStack)) return false;
         ItemStack current = mc.player.getInventory().getItem(inventorySlot);
         if (!ItemStack.isSameItemSameComponents(current, expectedStack)
                 || current.getCount() != expectedStack.getCount()) {
@@ -84,8 +96,24 @@ public final class StorageTransferCoordinator {
             return true;
         }
         pending.addLast(new Transfer(ItemSerializer.serialize(expectedStack), expectedStack.getCount(),
-                inventorySlot, true, expectedStack.copy(), null, null, -1, null));
+                inventorySlot, true, quick, expectedStack.copy(), null, null, -1, null));
         return true;
+    }
+
+    public static void cancelFavouritedQuickTransfers() {
+        pending.removeIf(StorageTransferCoordinator::isProtectedQuickTransfer);
+        if (!isProtectedQuickTransfer(active)) return;
+        if (active.stash()) {
+            AutoStash stash = ModuleManager.INSTANCE.getModule(AutoStash.class);
+            if (stash != null) stash.cancelTargetedStash();
+        } else {
+            StorageManager storage = ModuleManager.INSTANCE.getModule(StorageManager.class);
+            if (storage != null) storage.cancelTargetedRetrieval();
+        }
+    }
+
+    private static boolean isProtectedQuickTransfer(Transfer transfer) {
+        return transfer != null && transfer.quick() && FavouriteItems.contains(transfer.expectedStack());
     }
 
     public static void clear() {
